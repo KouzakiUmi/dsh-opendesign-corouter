@@ -1,8 +1,10 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import {
-  IMAGE_OFFLOAD_REQUIRED_CODE, LlmAdapter, LlmError, ReasoningEffortId, assertUsableApiKey, requiredImageOffload,
+  IMAGE_OFFLOAD_REQUIRED_CODE, INVALID_CREDENTIAL_CODE, LlmAdapter, LlmError, ReasoningEffortId, requiredImageOffload,
   type GenerateOptions, type ImageBlock, type LlmModelInfo, type LlmResolvedModelInfo, type PreparedAdapterCall, type StreamChunk,
 } from '@deepseek-ai/dsh-llm';
+import * as llmRuntime from '@deepseek-ai/dsh-llm';
+import * as credentialRuntime from '@deepseek-ai/dsh-credentials';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import { MODELS, type CatalogModel } from './catalog.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, PLAN_PROVIDER, PAID_PROVIDER, apiKeyRef, type RuntimeConfig } from './config.js';
@@ -18,6 +20,11 @@ import { effectiveProtocol, type ApiProtocol } from './protocol-options.js';
 import { defaultReasoningEffort, modelReasoningEfforts, reasoningEffortName, usesReasoningContent, vendorDefaultEffort } from './reasoning.js';
 import { validateClaudeOutput, validateClaudeSampling } from './claude-parameters.js';
 import { claudeOutputError, hasRestrictedClaudeSampling } from './claude-capabilities.js';
+
+// Core RC1 moved the same key normalizer from LLM to Credentials.
+// Namespace lookups coexist with both sets of ESM exports.
+type KeyNormalizer = { normalizeApiKey?: (raw: string) => { ok: true; value: string } | { ok: false } };
+const normalizeApiKey = (credentialRuntime as KeyNormalizer).normalizeApiKey ?? (llmRuntime as KeyNormalizer).normalizeApiKey;
 
 export interface AdapterOptions {
   config(): RuntimeConfig;
@@ -179,7 +186,9 @@ export class CoRouterAdapter extends LlmAdapter {
     const keyRef = apiKeyRef(config);
     const raw = captured ? capturedKey : await this.options.apiKey(keyRef, config.baseURL);
     if (!raw) throw new LlmError('未配置当前网关的推理凭据；请完成设备授权或配置对应 API Key', 'MISSING_CREDENTIAL');
-    const key = assertUsableApiKey(raw, 'dsh-opendesign-corouter', keyRef);
+    const checkedKey = normalizeApiKey?.(raw);
+    if (!checkedKey?.ok) throw new LlmError('推理凭据为空或包含 HTTP 请求头无法携带的字符；请核对 API Key', INVALID_CREDENTIAL_CODE);
+    const key = checkedKey.value;
     signal.throwIfAborted();
     let credentialIdentity: string | undefined;
     if (protocolId === 'messages' || protocolId === 'responses') {
