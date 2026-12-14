@@ -206,6 +206,23 @@ test('credential routing receives the prepared gateway even after configuration 
   assert.equal(sent, 0);
 });
 
+test('API key validation keeps the host wire constraints across Core versions', async () => {
+  let key = '  fixture-key\t';
+  let requests = 0;
+  const adapter = new CoRouterAdapter({ config: () => base, apiKey: async () => key, fetch: async (_input, init) => {
+    requests++;
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-key');
+    return sse('ok');
+  } });
+  try {
+    assert.equal((await collect(adapter.stream(options()))).at(-1)?.type, 'finish');
+    for (key of ['  ', 'fixture key', 'fixture\r\nkey', 'fixture\tkey', 'fixture\u00e9']) {
+      await assert.rejects(collect(adapter.stream(options())), { code: 'INVALID_CREDENTIAL' });
+    }
+    assert.equal(requests, 1, 'invalid keys must not reach the transport');
+  } finally { adapter.dispose(); }
+});
+
 test('model switches hide routes and enforce rejection on direct calls', async () => {
   const configured: RuntimeConfig = { ...base, modelSettings: { 'deepseek-v4.1-flash': { enabled: false } } };
   const adapter = new CoRouterAdapter({ config: () => configured, apiKey: async () => 'test-key', fetch: async () => { assert.fail('disabled model must not fetch'); } });
