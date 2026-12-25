@@ -8,35 +8,46 @@ import semver from 'semver';
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const peers = Object.entries(pkg.peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'));
-// node-semver 只放行「范围里某个比较符与该版本元组一致且自带预发布标签」的预发布版本，
-// 所以每个已出现的 0.2.x minor 都要有自己的带预发布下界分支。
-const RANGE = '>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-0 <0.3.0-0 || 0.2.3-alpha.4 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2';
-const CORDIS_RANGE = '~4.0.5 || 4.2.0-alpha.3 || 4.2.0-alpha.4 || 4.2.0';
+// DSH installs use includePrerelease:true on engines.dsh. npm uses the
+// default rule for direct peer installation, so include lower-only branches
+// for already published prerelease tuples without making them host allowlists.
+const FLOOR = '>=0.2.1-rc.3';
+const RANGE = '>=0.2.1-rc.3 || >=0.2.2-0 || >=0.2.3-0 || >=0.3.0-0 || >=0.4.0-0';
+const CORDIS_RANGE = '>=4.0.5 <5 || >=4.2.0-alpha.3 <5 || >=4.2.2-alpha.3 <5';
 
-test('every Core peer range and engines.dsh carry the per-minor prerelease branches', () => {
+test('Core peers, host floor and lockfile stay synchronized', () => {
   assert.ok(peers.length >= 8, 'Core peer packages are declared');
   for (const [name, range] of peers) assert.equal(range, RANGE, name);
-  assert.equal(pkg.engines.dsh, RANGE);
+  assert.equal(pkg.engines.dsh, FLOOR);
   const entry = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).packages[''];
   assert.deepEqual(entry.engines, pkg.engines);
   assert.deepEqual(entry.peerDependencies, pkg.peerDependencies);
 });
 
-test('semver accepts the prerelease Cores the branches name and excludes the rest', () => {
-  for (const version of ['0.2.1-rc.3', '0.2.1-rc.9', '0.2.1', '0.2.2-rc.5', '0.2.2', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2']) {
-    assert.ok(semver.satisfies(version, RANGE), `should accept ${version}`);
+test('host floor admits later stable and prerelease versions, but not older hosts', () => {
+  for (const version of ['0.2.1-rc.3', '0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.1-alpha.1', '2.0.0']) {
+    assert.ok(semver.satisfies(version, FLOOR, { includePrerelease: true }), version);
   }
-  for (const version of ['0.2.1-rc.2', '0.2.0', '0.2.3-alpha.3', '0.3.0-alpha.0', '0.3.0-alpha.2', '0.3.0-rc.3', '0.3.0']) {
-    assert.ok(!semver.satisfies(version, RANGE), `should exclude ${version}`);
+  for (const version of ['0.2.1-rc.2', '0.2.0', '0.2.1-alpha.9']) {
+    assert.ok(!semver.satisfies(version, FLOOR, { includePrerelease: true }), version);
   }
-  // 未验证的预发布仍须单独加入范围，避免把整个 minor 当成已适配。
-  assert.ok(!semver.satisfies('0.2.3-rc.1', RANGE));
 });
 
-test('Cordis peer accepts the versions shipped with the old and new host targets', () => {
-  assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], CORDIS_RANGE);
-  for (const version of ['4.0.5', '4.2.0-alpha.3', '4.2.0-alpha.4', '4.2.0']) {
-    assert.ok(semver.satisfies(version, CORDIS_RANGE), `should accept ${version}`);
+test('ordinary npm peer resolution covers known prerelease tuples and future stable versions', () => {
+  for (const version of ['0.2.1-rc.3', '0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.5.0', '2.0.0']) {
+    assert.ok(semver.satisfies(version, RANGE), version);
   }
-  assert.ok(!semver.satisfies('4.2.0-alpha.5', CORDIS_RANGE));
+  assert.ok(!semver.satisfies('0.2.1-rc.2', RANGE));
+  // Default npm prerelease matching still needs a comparator on that tuple.
+  assert.ok(!semver.satisfies('0.5.0-alpha.1', RANGE));
+  assert.ok(semver.satisfies('0.5.0-alpha.1', FLOOR, { includePrerelease: true }));
+});
+
+test('Cordis peers cover released host runtimes while retaining the major ABI boundary', () => {
+  assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], CORDIS_RANGE);
+  for (const version of ['4.0.5', '4.2.0-alpha.3', '4.2.0-alpha.4', '4.2.0', '4.2.1', '4.2.2-alpha.3']) {
+    assert.ok(semver.satisfies(version, CORDIS_RANGE), version);
+  }
+  assert.ok(!semver.satisfies('4.0.4', CORDIS_RANGE));
+  assert.ok(!semver.satisfies('5.0.0', CORDIS_RANGE));
 });
